@@ -95,7 +95,7 @@ foreach ($suffix in @('', '.ja', '.en')) {
     $relativePath = "docs/RELEASE-NOTES-v$version$suffix.md"
     $notes = Read-Text $relativePath
     if ($notes -notmatch "(?m)^# Eikura v$([regex]::Escape($version))\s*$") {
-        throw "Release notes header does not match $version: $relativePath"
+        throw "Release notes header does not match ${version}: $relativePath"
     }
 }
 
