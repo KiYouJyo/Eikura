@@ -123,15 +123,24 @@ jobs:
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
             foreach ($name in @('libvlc.dll', 'libvlccore.dll')) {
-              $matches = @($entries | Where-Object {
+              $matchingEntries = @($entries | Where-Object {
                 $_.Equals($name, [StringComparison]::OrdinalIgnoreCase) -or
                 $_.EndsWith("/$name", [StringComparison]::OrdinalIgnoreCase)
               })
-              if ($matches.Count -eq 0) {
+              if ($matchingEntries.Count -eq 0) {
                 throw "MSIX does not contain $name"
               }
             }
-            $plugins = @($entries | Where-Object { $_ -match '(^|/)plugins/.+\.dll
+            $plugins = @($entries | Where-Object {
+              $_ -match '(^|/)plugins/' -and
+              $_.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($plugins.Count -eq 0) { throw 'MSIX contains no LibVLC plugins.' }
+            Write-Host "LibVLC payload PASS. Plugins=$($plugins.Count)"
+          }
+          finally {
+            $archive.Dispose()
+          }
 
           "BUNDLE_PATH=$bundlePath" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "ASSETS_DIR=$assets" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
