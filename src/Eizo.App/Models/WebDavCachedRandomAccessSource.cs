@@ -331,19 +331,9 @@ internal sealed class WebDavCachedRandomAccessSource
                 blockIndex,
                 bytes);
 
-            var policy =
-                global::Eizo.CacheRuntime.CurrentPolicy;
-            var perMediaLimit =
-                policy.RemotePrecacheBytes > 0
-                    ? policy.RemotePrecacheBytes
-                    : CacheDefaults.RemotePrecacheBytes;
-
-            await global::Eizo.CacheRuntime.Store.TrimGroupAsync(
-                groupKey,
-                perMediaLimit,
-                preservePinned: policy.PreservePinned,
-                cancellationToken);
-
+            // Trimming scans the media cache group. Running it after every 4 MB
+            // block can stall LibVLC's synchronous input callback during remote playback.
+            // Batch per-media and global maintenance instead of doing it on every read miss.
             if (Interlocked.Increment(
                     ref _writesSinceGlobalMaintenance) >=
                 GlobalMaintenanceWriteInterval)
@@ -351,6 +341,19 @@ internal sealed class WebDavCachedRandomAccessSource
                 Interlocked.Exchange(
                     ref _writesSinceGlobalMaintenance,
                     0);
+
+                var policy =
+                    global::Eizo.CacheRuntime.CurrentPolicy;
+                var perMediaLimit =
+                    policy.RemotePrecacheBytes > 0
+                        ? policy.RemotePrecacheBytes
+                        : CacheDefaults.RemotePrecacheBytes;
+
+                await global::Eizo.CacheRuntime.Store.TrimGroupAsync(
+                    groupKey,
+                    perMediaLimit,
+                    preservePinned: policy.PreservePinned,
+                    cancellationToken);
 
                 await global::Eizo.CacheRuntime.EnforcePolicyAsync(
                     cancellationToken);
