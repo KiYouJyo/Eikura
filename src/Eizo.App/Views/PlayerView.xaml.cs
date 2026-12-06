@@ -74,6 +74,7 @@ public sealed partial class PlayerView : UserControl
     private IReadOnlyList<ExternalSubtitleCandidate> _externalSubtitles =
         Array.Empty<ExternalSubtitleCandidate>();
     private readonly ConcurrentDictionary<Uri, int> _externalSubtitleTrackIds = new();
+    private readonly SemaphoreSlim _externalSubtitleAttachGate = new(1, 1);
     private volatile bool _primarySubtitleNativeAttachInProgress;
     private bool _primarySubtitleRenderedNatively;
     private SubtitleDocument? _primarySubtitleDocument;
@@ -872,67 +873,76 @@ public sealed partial class PlayerView : UserControl
         ExternalSubtitleCandidate candidate,
         CancellationToken token)
     {
-        // ASS/SSA carry script-level layout, fonts, colors and vector effects.
-        // Let LibVLC/libass render those formats instead of approximating them
-        // with a WinUI text overlay. SRT/VTT stay in the configurable overlay.
-        if (candidate.Extension is not (".ass" or ".ssa"))
-            return false;
-
-        if (_externalSubtitleTrackIds.TryGetValue(
-                candidate.Uri,
-                out var existingTrackId) &&
-            engine.Tracks.SubtitleTracks.Any(track =>
-                track.Id == existingTrackId))
-        {
-            await engine.Tracks.SelectSubtitleTrackAsync(
-                existingTrackId,
-                token);
-            return true;
-        }
-
-        _externalSubtitleTrackIds.TryRemove(
-            candidate.Uri,
-            out _);
-
-        _primarySubtitleNativeAttachInProgress = true;
+        await _externalSubtitleAttachGate.WaitAsync(token);
         try
         {
-            var existingTrackIds = engine.Tracks.SubtitleTracks
-                .Select(static track => track.Id)
-                .ToHashSet();
-
-            await engine.Tracks.AddExternalSubtitleAsync(
-                candidate.Uri,
-                select: true,
-                cancellationToken: token);
-            await engine.Tracks.RefreshAsync(token);
-
-            var availableTracks = engine.Tracks.SubtitleTracks;
-            var selectedId = engine.Tracks.SelectedSubtitleTrackId;
-            var addedTrack = selectedId is int selectedTrackId &&
-                             !existingTrackIds.Contains(selectedTrackId)
-                ? availableTracks.FirstOrDefault(track =>
-                    track.Id == selectedTrackId)
-                : availableTracks.LastOrDefault(track =>
-                    !existingTrackIds.Contains(track.Id));
-
-            if (addedTrack is null)
+            // ASS/SSA carry script-level layout, fonts, colors and vector effects.
+            // Let LibVLC/libass render those formats instead of approximating them
+            // with a WinUI text overlay. SRT/VTT stay in the configurable overlay.
+            if (candidate.Extension is not (".ass" or ".ssa"))
                 return false;
 
-            _externalSubtitleTrackIds[candidate.Uri] = addedTrack.Id;
-
-            if (engine.Tracks.SelectedSubtitleTrackId != addedTrack.Id)
+            if (_externalSubtitleTrackIds.TryGetValue(
+                    candidate.Uri,
+                    out var existingTrackId) &&
+                engine.Tracks.SubtitleTracks.Any(track =>
+                    track.Id == existingTrackId))
             {
                 await engine.Tracks.SelectSubtitleTrackAsync(
-                    addedTrack.Id,
+                    existingTrackId,
                     token);
+                return true;
             }
 
-            return true;
+            _externalSubtitleTrackIds.TryRemove(
+                candidate.Uri,
+                out _);
+
+            _primarySubtitleNativeAttachInProgress = true;
+            try
+            {
+                var existingTrackIds = engine.Tracks.SubtitleTracks
+                    .Select(static track => track.Id)
+                    .ToHashSet();
+
+                await engine.Tracks.AddExternalSubtitleAsync(
+                    candidate.Uri,
+                    select: true,
+                    cancellationToken: token);
+                await engine.Tracks.RefreshAsync(token);
+                token.ThrowIfCancellationRequested();
+
+                var availableTracks = engine.Tracks.SubtitleTracks;
+                var selectedId = engine.Tracks.SelectedSubtitleTrackId;
+                var addedTrack = selectedId is int selectedTrackId &&
+                                 !existingTrackIds.Contains(selectedTrackId)
+                    ? availableTracks.FirstOrDefault(track =>
+                        track.Id == selectedTrackId)
+                    : availableTracks.LastOrDefault(track =>
+                        !existingTrackIds.Contains(track.Id));
+
+                if (addedTrack is null)
+                    return false;
+
+                _externalSubtitleTrackIds[candidate.Uri] = addedTrack.Id;
+
+                if (engine.Tracks.SelectedSubtitleTrackId != addedTrack.Id)
+                {
+                    await engine.Tracks.SelectSubtitleTrackAsync(
+                        addedTrack.Id,
+                        token);
+                }
+
+                return true;
+            }
+            finally
+            {
+                _primarySubtitleNativeAttachInProgress = false;
+            }
         }
         finally
         {
-            _primarySubtitleNativeAttachInProgress = false;
+            _externalSubtitleAttachGate.Release();
         }
     }
 
