@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "product": {
-    "version": "1.3.6",
-    "packageVersion": "1.3.6.0",
+    "version": "1.3.7",
+    "packageVersion": "1.3.7.0",
     "title": {
-      "zh-CN": "字幕样式还原与自适应显示",
-      "ja-JP": "字幕スタイルの復元と表示幅の自動調整",
-      "en-US": "Subtitle style restoration and adaptive sizing"
+      "zh-CN": "字幕渲染与 WebDAV 播放性能优化",
+      "ja-JP": "字幕描画と WebDAV 再生パフォーマンスの改善",
+      "en-US": "Subtitle rendering and WebDAV playback performance fixes"
     }
   },
   "channels": {
