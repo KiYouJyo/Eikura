@@ -66,6 +66,60 @@ public sealed class SubtitleTextParserTests
             document.GetText(TimeSpan.FromSeconds(2)));
     }
 
+
+    [Fact]
+    public void SrtPreservesInlineHtmlFormatting()
+    {
+        const string text = """
+            1
+            00:00:01,000 --> 00:00:03,000
+            <b>Bold</b> <i>Italic</i> <u>underlined</u> <font color="#ff0000">red</font>
+            """;
+
+        var document = SubtitleTextParser.Parse(".srt", text);
+        var cue = Assert.Single(document.GetCues(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal("Bold Italic underlined red", cue.Text);
+        Assert.True(cue.Runs.Single(run => run.Text == "Bold").Style?.Bold);
+        Assert.True(cue.Runs.Single(run => run.Text == "Italic").Style?.Italic);
+        Assert.True(cue.Runs.Single(run => run.Text == "underlined").Style?.Underline);
+        Assert.Equal(
+            0xFFFF0000u,
+            cue.Runs.Single(run => run.Text == "red").Style?.ForegroundArgb);
+    }
+
+    [Fact]
+    public void AssPreservesDeclaredStyleAndInlineOverrides()
+    {
+        const string text = """
+            [Script Info]
+            PlayResY: 1080
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,Arial,40,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,10,10,20,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,Base {\i1}italic{\i0} {\c&H0000FF&}red{\c&H0000FFFF&} {\an3}right
+            """;
+
+        var document = SubtitleTextParser.Parse(".ass", text);
+        var cue = Assert.Single(document.GetCues(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(1080d, document.PlayResY);
+        Assert.Equal("Base italic red right", cue.Text);
+        Assert.Equal(SubtitleTextAlignment.Right, cue.Alignment);
+        Assert.Equal("Arial", cue.Runs[0].Style?.FontFamily);
+        Assert.Equal(40d, cue.Runs[0].Style?.FontSize);
+        Assert.True(cue.Runs[0].Style?.Bold);
+        Assert.Equal(0xFFFFFF00u, cue.Runs[0].Style?.ForegroundArgb);
+        Assert.True(cue.Runs.Single(run => run.Text == "italic").Style?.Italic);
+        Assert.Equal(
+            0xFFFF0000u,
+            cue.Runs.Single(run => run.Text == "red").Style?.ForegroundArgb);
+    }
+
     [Fact]
     public void OverlappingCuesAreCombinedInTimelineOrder()
     {
