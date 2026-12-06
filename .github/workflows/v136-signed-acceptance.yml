@@ -106,7 +106,7 @@ jobs:
           $bundle = @(Get-ChildItem $output -Recurse -Filter '*.msixbundle' -File) | Select-Object -First 1
           if (-not $bundle) { throw 'MSIX bundle was not produced.' }
 
-          $assets = Join-Path $env:RUNNER_TEMP "Eikura-v$env:DISPLAY_VERSION-signed-acceptance"
+          $assets = Join-Path $env:RUNNER_TEMP "Eikura-v$($env:DISPLAY_VERSION)-signed-acceptance"
           New-Item -ItemType Directory -Force -Path $assets | Out-Null
           $bundleName = "Eikura_$($env:PACKAGE_VERSION)_x64.msixbundle"
           $bundlePath = Join-Path $assets $bundleName
@@ -273,15 +273,15 @@ jobs:
 
           & ./packaging/New-GitHubOneClickInstallerPackage.ps1 -SignedBundlePath $env:BUNDLE_PATH -PublicCertificatePath $env:CERTIFICATE_PATH -OutputDirectory $staging -DisplayVersion $env:DISPLAY_VERSION -PackageVersion $env:PACKAGE_VERSION
 
-          $packageRoot = Join-Path $staging "Eikura-v$env:DISPLAY_VERSION-x64-one-click"
+          $packageRoot = Join-Path $staging "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
           & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $packageRoot
 
-          $zip = Join-Path $env:ASSETS_DIR "Eikura-v$env:DISPLAY_VERSION-x64-one-click.zip"
+          $zip = Join-Path $env:ASSETS_DIR "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click.zip"
           Compress-Archive -LiteralPath $packageRoot -DestinationPath $zip -CompressionLevel Optimal
 
           $extracted = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-extracted'
           Expand-Archive -LiteralPath $zip -DestinationPath $extracted -Force
-          $extractedRoot = Join-Path $extracted "Eikura-v$env:DISPLAY_VERSION-x64-one-click"
+          $extractedRoot = Join-Path $extracted "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
           & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $extractedRoot -ZipPath $zip
 
           $installPayload = Join-Path $extractedRoot 'payload\Install.ps1'
