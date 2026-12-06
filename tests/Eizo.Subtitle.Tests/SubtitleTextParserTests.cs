@@ -80,12 +80,12 @@ public sealed class SubtitleTextParserTests
         var cue = Assert.Single(document.GetCues(TimeSpan.FromSeconds(2)));
 
         Assert.Equal("Bold Italic underlined red", cue.Text);
-        Assert.True(cue.Runs.Single(run => run.Text == "Bold").Style?.Bold);
-        Assert.True(cue.Runs.Single(run => run.Text == "Italic").Style?.Italic);
-        Assert.True(cue.Runs.Single(run => run.Text == "underlined").Style?.Underline);
+        Assert.True(cue.Runs.Single(run => run.Text == "Bold").Style?.Bold == true);
+        Assert.True(cue.Runs.Single(run => run.Text == "Italic").Style?.Italic == true);
+        Assert.True(cue.Runs.Single(run => run.Text == "underlined").Style?.Underline == true);
         Assert.Equal(
             0xFFFF0000u,
-            cue.Runs.Single(run => run.Text == "red").Style?.ForegroundArgb);
+            cue.Runs.Single(run => run.Text == "red").Style!.ForegroundArgb!.Value);
     }
 
     [Fact]
@@ -107,14 +107,14 @@ public sealed class SubtitleTextParserTests
         var document = SubtitleTextParser.Parse(".ass", text);
         var cue = Assert.Single(document.GetCues(TimeSpan.FromSeconds(2)));
 
-        Assert.Equal(1080d, document.PlayResY);
+        Assert.Equal(1080d, document.PlayResY!.Value);
         Assert.Equal("Base italic red right", cue.Text);
         Assert.Equal(SubtitleTextAlignment.Right, cue.Alignment);
-        Assert.Equal("Arial", cue.Runs[0].Style?.FontFamily);
-        Assert.Equal(40d, cue.Runs[0].Style?.FontSize);
-        Assert.True(cue.Runs[0].Style?.Bold);
-        Assert.Equal(0xFFFFFF00u, cue.Runs[0].Style?.ForegroundArgb);
-        Assert.True(cue.Runs.Single(run => run.Text == "italic").Style?.Italic);
+        Assert.Equal("Arial", cue.Runs[0].Style!.FontFamily);
+        Assert.Equal(40d, cue.Runs[0].Style!.FontSize!.Value);
+        Assert.True(cue.Runs[0].Style?.Bold == true);
+        Assert.Equal(0xFFFFFF00u, cue.Runs[0].Style!.ForegroundArgb!.Value);
+        Assert.True(cue.Runs.Single(run => run.Text == "italic").Style?.Italic == true);
         Assert.Equal(
             0xFFFF0000u,
             cue.Runs.Single(run => run.Text == "red").Style?.ForegroundArgb);
