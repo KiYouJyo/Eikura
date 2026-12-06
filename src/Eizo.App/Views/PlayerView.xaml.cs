@@ -84,6 +84,11 @@ public sealed partial class PlayerView : UserControl
     private Uri? _secondarySubtitleUri;
     private bool _isUpdatingSecondarySubtitleSelection;
     private int _secondarySubtitleGeneration;
+    private readonly SubtitleTextBlockRenderer _primarySubtitleRenderer = new();
+    private readonly SubtitleTextBlockRenderer _secondarySubtitleRenderer = new();
+    private DateTimeOffset _lastHistoryRecordQueuedAtUtc = DateTimeOffset.MinValue;
+    private string? _lastHistoryRecordItemKey;
+    private Task _historyRecordTask = Task.CompletedTask;
 
     public PlayerView(
         string title,
@@ -435,10 +440,7 @@ public sealed partial class PlayerView : UserControl
             if (_isPreparingForDetach || !ReferenceEquals(_engine, engine)) return;
             if (_seekDebounce is not null) return;
             _lastKnownPosition = e.Position;
-            PlaybackHistoryStore.Default.Record(
-                CurrentQueueItem?.CatalogItem,
-                e.Position,
-                _duration);
+            QueuePlaybackHistoryRecord(e.Position, _duration);
             CurrentTimeText.Text = FormatTime(e.Position);
             UpdatePrimarySubtitle(e.Position);
             UpdateSecondarySubtitle(e.Position);
@@ -449,14 +451,47 @@ public sealed partial class PlayerView : UserControl
         });
     }
 
+    private void QueuePlaybackHistoryRecord(
+        TimeSpan position,
+        TimeSpan duration)
+    {
+        var item = CurrentQueueItem?.CatalogItem;
+        if (item is null)
+            return;
+
+        var itemKey = MediaCatalogStore.ItemKey(item);
+        if (!StringComparer.Ordinal.Equals(itemKey, _lastHistoryRecordItemKey))
+        {
+            _lastHistoryRecordItemKey = itemKey;
+            _lastHistoryRecordQueuedAtUtc = DateTimeOffset.MinValue;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastHistoryRecordQueuedAtUtc < TimeSpan.FromSeconds(5))
+            return;
+
+        _lastHistoryRecordQueuedAtUtc = now;
+        var previous = _historyRecordTask;
+        _historyRecordTask = Task.Run(async () =>
+        {
+            try
+            {
+                await previous.ConfigureAwait(false);
+            }
+            catch
+            {
+                // A failed earlier history write must not block later progress updates.
+            }
+
+            PlaybackHistoryStore.Default.Record(item, position, duration);
+        });
+    }
+
     private void Engine_DurationChanged(object? sender, PlaybackDurationChangedEventArgs e) =>
         DispatchEngine(sender, () =>
         {
             _duration = e.Duration;
-            PlaybackHistoryStore.Default.Record(
-                CurrentQueueItem?.CatalogItem,
-                _lastKnownPosition,
-                e.Duration);
+            QueuePlaybackHistoryRecord(_lastKnownPosition, e.Duration);
             _isUpdatingTimeline = true;
             try
             {
@@ -1975,13 +2010,15 @@ public sealed partial class PlayerView : UserControl
     {
         if (_primarySubtitleRenderedNatively)
         {
-            PrimarySubtitleText.Inlines.Clear();
-            PrimarySubtitleOverlay.Visibility =
-                Visibility.Collapsed;
+            _primarySubtitleRenderer.Invalidate();
+            if (PrimarySubtitleText.Inlines.Count > 0)
+                PrimarySubtitleText.Inlines.Clear();
+            if (PrimarySubtitleOverlay.Visibility != Visibility.Collapsed)
+                PrimarySubtitleOverlay.Visibility = Visibility.Collapsed;
             return;
         }
 
-        var hasSubtitle = SubtitleTextBlockRenderer.Render(
+        var hasSubtitle = _primarySubtitleRenderer.Render(
             PrimarySubtitleText,
             _primarySubtitleDocument,
             position,
@@ -1993,7 +2030,7 @@ public sealed partial class PlayerView : UserControl
 
     private void UpdateSecondarySubtitle(TimeSpan position)
     {
-        var hasSubtitle = SubtitleTextBlockRenderer.Render(
+        var hasSubtitle = _secondarySubtitleRenderer.Render(
             SecondarySubtitleText,
             _secondarySubtitleDocument,
             position,
@@ -2015,6 +2052,9 @@ public sealed partial class PlayerView : UserControl
         _secondarySubtitleUri = null;
         _externalSubtitles =
             Array.Empty<ExternalSubtitleCandidate>();
+
+        _primarySubtitleRenderer.Invalidate();
+        _secondarySubtitleRenderer.Invalidate();
 
         if (PrimarySubtitleText is not null)
             PrimarySubtitleText.Inlines.Clear();
@@ -2763,6 +2803,8 @@ public sealed partial class PlayerView : UserControl
             return;
         }
 
+        ApplySubtitleTypography(height);
+
         var width = PlaybackSurfaceHost.ActualWidth;
         ApplySubtitlePosition(
             PrimarySubtitleOverlay,
@@ -2775,6 +2817,18 @@ public sealed partial class PlayerView : UserControl
             _secondarySubtitleVerticalPosition,
             height,
             width);
+    }
+
+    private void ApplySubtitleTypography(double surfaceHeight)
+    {
+        var primaryFontSize = Math.Clamp(surfaceHeight * 0.035d, 24d, 42d);
+        var secondaryFontSize = Math.Clamp(surfaceHeight * 0.03d, 21d, 36d);
+
+        if (Math.Abs(PrimarySubtitleText.FontSize - primaryFontSize) > 0.25d)
+            PrimarySubtitleText.FontSize = primaryFontSize;
+
+        if (Math.Abs(SecondarySubtitleText.FontSize - secondaryFontSize) > 0.25d)
+            SecondarySubtitleText.FontSize = secondaryFontSize;
     }
 
     private static void ApplySubtitlePosition(
@@ -3464,6 +3518,16 @@ public sealed partial class PlayerView : UserControl
         }
         catch (Exception exception)
         { PlaybackTrace.Write("view", "detach", "error", exception.GetType().Name); }
+
+        try
+        {
+            await _historyRecordTask.ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            PlaybackTrace.Write("view", "history-record", "error", exception.GetType().Name);
+        }
+
         PlaybackHistoryStore.Default.Record(
             CurrentQueueItem?.CatalogItem,
             _lastKnownPosition,
