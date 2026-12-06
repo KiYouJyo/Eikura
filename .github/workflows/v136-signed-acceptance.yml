@@ -108,8 +108,8 @@ jobs:
           $bundleExtract = Join-Path $env:RUNNER_TEMP 'bundle-extract'
           New-Item -ItemType Directory -Force -Path $bundleExtract | Out-Null
           [System.IO.Compression.ZipFile]::ExtractToDirectory($env:BUNDLE_PATH, $bundleExtract)
-          $inner = @(Get-ChildItem $bundleExtract -Recurse -Filter '*.msix' -File) | Select-Object -First 1
-          if (-not $inner) { throw 'Bundle contains no inner MSIX.' }
+          $inner = @(Get-ChildItem $bundleExtract -Recurse -Filter '*_x64.msix' -File) | Select-Object -First 1
+          if (-not $inner) { throw 'Bundle contains no x64 application MSIX.' }
           $archive = [System.IO.Compression.ZipFile]::OpenRead($inner.FullName)
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.ToLowerInvariant() })
@@ -213,9 +213,10 @@ jobs:
       - name: Upload acceptance assets
         uses: actions/upload-artifact@v7
         with:
-          name: Eikura-v1.3.6-acceptance-assets
+          name: Eikura-v1.3.6-signed-acceptance-assets
           path: |
             ${{ runner.temp }}/Eikura-v1.3.6-acceptance/Eikura_1.3.6.0_x64.msixbundle
+            ${{ runner.temp }}/Eikura-v1.3.6-acceptance/Eikura-v1.3.6-Framework-Dependent.cer
             ${{ runner.temp }}/Eikura-v1.3.6-acceptance/Eikura-v1.3.6-x64-one-click.zip
             ${{ runner.temp }}/Eikura-v1.3.6-acceptance/SHA256SUMS.txt
           if-no-files-found: error
