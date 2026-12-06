@@ -191,7 +191,7 @@
           <TextBlock x:Name="SecondarySubtitleText"
                      HorizontalAlignment="Center"
                      Foreground="White"
-                     FontSize="20"
+                     FontSize="24"
                      FontWeight="SemiBold"
                      TextAlignment="Center"
                      TextWrapping="Wrap" />
@@ -214,7 +214,7 @@
           <TextBlock x:Name="PrimarySubtitleText"
                      HorizontalAlignment="Center"
                      Foreground="White"
-                     FontSize="20"
+                     FontSize="28"
                      FontWeight="SemiBold"
                      TextAlignment="Center"
                      TextWrapping="Wrap" />
