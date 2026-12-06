@@ -869,6 +869,12 @@ public sealed partial class PlayerView : UserControl
         ExternalSubtitleCandidate candidate,
         CancellationToken token)
     {
+        // ASS/SSA carry script-level layout, fonts, colors and vector effects.
+        // Let LibVLC/libass render those formats instead of approximating them
+        // with a WinUI text overlay. SRT/VTT stay in the configurable overlay.
+        if (candidate.Extension is not (".ass" or ".ssa"))
+            return false;
+
         if (_externalSubtitleTrackIds.TryGetValue(
                 candidate.Uri,
                 out var existingTrackId) &&
@@ -1374,6 +1380,7 @@ public sealed partial class PlayerView : UserControl
             _primarySubtitleUri = candidate.Uri;
             _primarySubtitleDocument = null;
             _primarySubtitleRenderedNatively = false;
+            UpdatePrimarySubtitle(_lastKnownPosition);
             RememberPrimarySubtitlePreference(
                 candidate,
                 CurrentQueueItem?.CatalogItem);
@@ -1804,9 +1811,14 @@ public sealed partial class PlayerView : UserControl
                 rememberedOff
                     ? (int?)null
                     : desiredInternal?.Id;
+            var selectedTrackIsExternal =
+                tracks.SelectedSubtitleTrackId is int selectedTrackId &&
+                _externalSubtitleTrackIds.Values.Contains(selectedTrackId);
 
             if (tracks.SelectedSubtitleTrackId != desiredTrackId &&
-                (rememberedOff || desiredTrackId is not null))
+                (rememberedOff ||
+                 desiredTrackId is not null ||
+                 selectedTrackIsExternal))
             {
                 _ = RunOperationAsync(
                     currentEngine,
