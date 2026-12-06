@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.6 — 2026-12-06
+
+- 修复外挂字幕被转换为纯文本后丢失原有样式的问题：ASS/SSA 主字幕改由 LibVLC 原生字幕渲染，SRT/VTT 叠加字幕保留常见行内格式。
+- 字幕叠加层改为按实际字幕内容自适应宽度、水平居中，并限制在视频画面范围内；同步适配画中画模式。
+- 增加 SRT HTML 样式与 ASS 样式/覆盖标签解析回归测试。
+- 更新产品 / MSIX 版本至 1.3.6 / 1.3.6.0。
+
+See: [简体中文](docs/RELEASE-NOTES-v1.3.6.md) · [日本語](docs/RELEASE-NOTES-v1.3.6.ja.md) · [English](docs/RELEASE-NOTES-v1.3.6.en.md)
+
 ## 1.3.2 — 2026-09-27
 
 - Renamed the user-facing product from the previous Eizo / 映藏 / 映蔵 branding to **Eikura** across the WinUI shell, localization resources, About surface, documentation, website, installer copy, and release-facing assets.
