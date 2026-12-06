@@ -117,7 +117,7 @@ public sealed class SubtitleTextParserTests
         Assert.True(cue.Runs.Single(run => run.Text == "italic").Style?.Italic == true);
         Assert.Equal(
             0xFFFF0000u,
-            cue.Runs.Single(run => run.Text == "red").Style?.ForegroundArgb);
+            cue.Runs.Single(run => run.Text == "red").Style!.ForegroundArgb!.Value);
     }
 
     [Fact]
