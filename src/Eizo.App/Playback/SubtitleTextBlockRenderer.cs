@@ -41,7 +41,7 @@ internal sealed class SubtitleTextBlockRenderer
         _lastBaseFontSize = textBlock.FontSize;
 
         textBlock.Inlines.Clear();
-        if (cues.Count == 0)
+        if (document is null || cues.Count == 0)
         {
             textBlock.TextAlignment = Microsoft.UI.Xaml.TextAlignment.Center;
             _lastHasSubtitle = false;
