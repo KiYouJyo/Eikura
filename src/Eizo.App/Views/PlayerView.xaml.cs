@@ -744,16 +744,6 @@ public sealed partial class PlayerView : UserControl
                         exception.GetType().Name);
                 }
 
-                // If LibVLC cannot attach the file, retain the WinUI overlay
-                // fallback, but never let it overlap an already selected track.
-                if (!automaticPrimaryRenderedNatively &&
-                    engine.Tracks.SelectedSubtitleTrackId is not null)
-                {
-                    await engine.Tracks.SelectSubtitleTrackAsync(
-                        null,
-                        token);
-                }
-
                 try
                 {
                     automaticPrimaryDocument =
@@ -772,6 +762,17 @@ public sealed partial class PlayerView : UserControl
                         "primary-subtitle",
                         "auto-load-error",
                         exception.GetType().Name);
+                }
+
+                // If LibVLC cannot attach the file, retain the WinUI overlay
+                // fallback, but never disable a working track for an empty file.
+                if (!automaticPrimaryRenderedNatively &&
+                    automaticPrimaryDocument is { Cues.Count: > 0 } &&
+                    engine.Tracks.SelectedSubtitleTrackId is not null)
+                {
+                    await engine.Tracks.SelectSubtitleTrackAsync(
+                        null,
+                        token);
                 }
             }
         }
@@ -833,7 +834,8 @@ public sealed partial class PlayerView : UserControl
             if (selectionGeneration == _primarySubtitleGeneration &&
                 _primarySubtitleUri is null &&
                 automaticPrimaryCandidate is not null &&
-                automaticPrimaryDocument is not null)
+                (automaticPrimaryRenderedNatively ||
+                 automaticPrimaryDocument is { Cues.Count: > 0 }))
             {
                 _primarySubtitleUri = automaticPrimaryCandidate.Uri;
                 _primarySubtitleDocument = automaticPrimaryDocument;
