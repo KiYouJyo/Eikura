@@ -106,12 +106,14 @@ internal static class SubtitleTextBlockRenderer
             }
         }
 
-        if (style.FontSize is > 0d fontSize)
+        if (style.FontSize is double fontSize && fontSize > 0d)
         {
             var renderedSize = fontSize;
             if (style.ScaleFontSizeWithScriptResolution)
             {
-                renderedSize = playResY is > 0d resolution && surfaceHeight > 0d
+                renderedSize = playResY is double resolution &&
+                               resolution > 0d &&
+                               surfaceHeight > 0d
                     ? fontSize * surfaceHeight / resolution
                     : baseFontSize * fontSize / 36d;
             }
