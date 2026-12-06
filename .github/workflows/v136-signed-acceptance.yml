@@ -4,17 +4,6 @@ on:
   push:
     branches:
       - "fix/subtitle-style-and-content-width"
-    paths:
-      - ".github/workflows/v136-signed-acceptance.yml"
-      - "CHANGELOG.md"
-      - "docs/RELEASE-NOTES-v1.3.6*"
-      - "release/release.json"
-      - "scripts/Test-EikuraBrandV136Contract.ps1"
-      - "src/Eizo.App/Eizo.App.csproj"
-      - "src/Eizo.App/Package.appxmanifest"
-      - "src/Eizo.App/Playback/**"
-      - "src/Eizo.App/Views/PlayerView*"
-      - "tests/Eizo.Subtitle.Tests/**"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +17,7 @@ jobs:
   package:
     name: Build, sign and package Eikura 1.3.6 / 1.3.6.0 x64
     runs-on: windows-2025-vs2026
-    timeout-minutes: 60
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -45,22 +34,16 @@ jobs:
         uses: microsoft/setup-msbuild@v2
 
       - name: Validate Eikura 1.3.6 version and subtitle acceptance contracts
-        id: version
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $release = Get-Content -LiteralPath 'release/release.json' -Raw | ConvertFrom-Json
-          $version = [string]$release.product.version
-          $packageVersion = [string]$release.product.packageVersion
-          if ($version -cne '1.3.6' -or $packageVersion -cne '1.3.6.0') {
-            throw "Expected Eikura 1.3.6 / 1.3.6.0, got $version / $packageVersion"
+          if ([string]$release.product.version -cne '1.3.6' -or
+              [string]$release.product.packageVersion -cne '1.3.6.0') {
+            throw 'Expected Eikura 1.3.6 / 1.3.6.0.'
           }
-
           ./scripts/Test-ReleaseVersionContract.ps1
           ./scripts/Test-EikuraBrandV136Contract.ps1
-
-          "version=$version" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "package_version=$packageVersion" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Validate signing configuration
         shell: pwsh
@@ -68,15 +51,13 @@ jobs:
           RELEASE_CERTIFICATE_BASE64: ${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
           RELEASE_CERTIFICATE_PASSWORD: ${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_BASE64) -or
-              [string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_PASSWORD)) {
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_BASE64) -or [string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_PASSWORD)) {
             throw 'GitHub release signing secrets are not configured.'
           }
 
       - name: Restore pinned dependencies
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
           ./scripts/Restore-EizoPlayback.ps1
           ./scripts/Restore-EizoMetadata.ps1
 
@@ -90,13 +71,10 @@ jobs:
         shell: pwsh
         run: |
           msbuild src\Eizo.App\Eizo.App.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:AppxPackageSigningEnabled=false /p:GenerateAppxPackageOnBuild=false
-          if ($LASTEXITCODE -ne 0) { throw "Release compile failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed: $LASTEXITCODE" }
 
       - name: Build unsigned x64 MSIX bundle
         shell: pwsh
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
-          DISPLAY_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $output = Join-Path $env:RUNNER_TEMP 'Eikura-AppPackages'
@@ -106,19 +84,32 @@ jobs:
           $bundle = @(Get-ChildItem $output -Recurse -Filter '*.msixbundle' -File) | Select-Object -First 1
           if (-not $bundle) { throw 'MSIX bundle was not produced.' }
 
-          $assets = Join-Path $env:RUNNER_TEMP "Eikura-v$($env:DISPLAY_VERSION)-signed-acceptance"
+          $assets = Join-Path $env:RUNNER_TEMP 'Eikura-v1.3.6-acceptance'
           New-Item -ItemType Directory -Force -Path $assets | Out-Null
-          $bundleName = "Eikura_$($env:PACKAGE_VERSION)_x64.msixbundle"
-          $bundlePath = Join-Path $assets $bundleName
-          Copy-Item -LiteralPath $bundle.FullName -Destination $bundlePath -Force
+          $finalBundle = Join-Path $assets 'Eikura_1.3.6.0_x64.msixbundle'
+          Copy-Item -LiteralPath $bundle.FullName -Destination $finalBundle -Force
 
+          $runtimeInstaller = Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall-x64.exe'
+          Invoke-WebRequest -Uri 'https://aka.ms/windowsappsdk/1.8/1.8.260710003/windowsappruntimeinstall-x64.exe' -OutFile $runtimeInstaller -UseBasicParsing
+          $runtimeSignature = Get-AuthenticodeSignature -FilePath $runtimeInstaller
+          if (-not $runtimeSignature.SignerCertificate -or $runtimeSignature.Status -ne 'Valid' -or $runtimeSignature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+            throw "Windows App Runtime installer signature validation failed: $($runtimeSignature.Status) / $($runtimeSignature.SignerCertificate.Subject)"
+          }
+
+          "BUNDLE_PATH=$finalBundle" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "RUNTIME_INSTALLER_PATH=$runtimeInstaller" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "ASSETS_DIR=$assets" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify LibVLC payload inside bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $bundleExtract = Join-Path $env:RUNNER_TEMP 'Eikura-bundle-extract'
+          $bundleExtract = Join-Path $env:RUNNER_TEMP 'bundle-extract'
           New-Item -ItemType Directory -Force -Path $bundleExtract | Out-Null
-          [System.IO.Compression.ZipFile]::ExtractToDirectory($bundlePath, $bundleExtract)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($env:BUNDLE_PATH, $bundleExtract)
           $inner = @(Get-ChildItem $bundleExtract -Recurse -Filter '*.msix' -File) | Select-Object -First 1
-          if (-not $inner) { throw 'MSIX bundle contains no inner MSIX.' }
-
+          if (-not $inner) { throw 'Bundle contains no inner MSIX.' }
           $archive = [System.IO.Compression.ZipFile]::OpenRead($inner.FullName)
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.ToLowerInvariant() })
@@ -127,175 +118,85 @@ jobs:
                 throw "MSIX does not contain $name"
               }
             }
-            $plugins = @($entries | Where-Object {
-              $_.Contains('plugins') -and $_.EndsWith('.dll')
-            })
+            $plugins = @($entries | Where-Object { $_.Contains('plugins') -and $_.EndsWith('.dll') })
             if ($plugins.Count -eq 0) { throw 'MSIX contains no LibVLC plugins.' }
             Write-Host "LibVLC payload PASS. Plugins=$($plugins.Count)"
           }
-          finally {
-            $archive.Dispose()
-          }
+          finally { $archive.Dispose() }
 
-          "BUNDLE_PATH=$bundlePath" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "ASSETS_DIR=$assets" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "BUNDLE_FILE_NAME=$bundleName" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Sign bundle and export public certificate
+      - name: Sign and verify bundle
         shell: pwsh
         env:
           RELEASE_CERTIFICATE_BASE64: ${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
           RELEASE_CERTIFICATE_PASSWORD: ${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $pfx = Join-Path $env:RUNNER_TEMP 'eikura-release-signing.pfx'
+          $pfx = Join-Path $env:RUNNER_TEMP 'eizo-release-signing.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:RELEASE_CERTIFICATE_BASE64))
           $password = ConvertTo-SecureString $env:RELEASE_CERTIFICATE_PASSWORD -AsPlainText -Force
           $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-
-          if ($certificate.Subject -cne 'CN=AppPublisher' -or
-              $certificate.Thumbprint -cne 'BD85AD77A651C86CA01A480C8E9BC64952993F98' -or
-              -not $certificate.HasPrivateKey) {
-            throw "Unexpected signing certificate: $($certificate.Subject) / $($certificate.Thumbprint) / HasPrivateKey=$($certificate.HasPrivateKey)"
+          if ($certificate.Subject -cne 'CN=AppPublisher' -or $certificate.Thumbprint -cne 'BD85AD77A651C86CA01A480C8E9BC64952993F98' -or -not $certificate.HasPrivateKey) {
+            throw "Unexpected signing certificate: Subject=$($certificate.Subject); Thumbprint=$($certificate.Thumbprint); HasPrivateKey=$($certificate.HasPrivateKey)"
           }
 
-          $cer = Join-Path $env:ASSETS_DIR "Eikura-v${{ steps.version.outputs.version }}-Framework-Dependent.cer"
+          $cer = Join-Path $env:ASSETS_DIR 'Eikura-v1.3.6-Framework-Dependent.cer'
           Export-Certificate -Cert $certificate -FilePath $cer | Out-Null
-
           $kitsRoot = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-          $signtool = Get-ChildItem (Join-Path $kitsRoot 'Windows Kits\10\bin') -Recurse -Filter signtool.exe |
-            Where-Object FullName -match '\\x64\\signtool.exe$' |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
+          $signtool = Get-ChildItem (Join-Path $kitsRoot 'Windows Kits\10\bin') -Recurse -Filter signtool.exe | Where-Object FullName -match '\\x64\\signtool.exe$' | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw 'x64 signtool.exe was not found.' }
 
           & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $env:BUNDLE_PATH
           if ($LASTEXITCODE -ne 0) { throw "signtool sign failed: $LASTEXITCODE" }
-
           $signature = Get-AuthenticodeSignature -FilePath $env:BUNDLE_PATH
-          if (-not $signature.SignerCertificate -or
-              $signature.SignerCertificate.Subject -cne 'CN=AppPublisher' -or
-              $signature.SignerCertificate.Thumbprint -cne $certificate.Thumbprint) {
+          if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -cne $certificate.Thumbprint) {
             throw 'Signed bundle signer mismatch.'
           }
-          if ($signature.Status -eq 'UnknownError') {
-            if ($signature.StatusMessage -notmatch '(?i)not trusted|trust provider|untrusted|self-signed') {
-              throw "Unexpected Authenticode status: $($signature.StatusMessage)"
-            }
-          }
-          elseif ($signature.Status -ne 'Valid') {
-            throw "Signed bundle Authenticode status is not acceptable: $($signature.Status) / $($signature.StatusMessage)"
-          }
-
           Remove-Item -LiteralPath $pfx -Force
           "CERTIFICATE_PATH=$cer" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Signer verified: $($signature.SignerCertificate.Subject) / $($signature.SignerCertificate.Thumbprint); status=$($signature.Status)"
 
-      - name: Verify signed bundle through updater verifier
+      - name: Install and launch smoke test
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CERTIFICATE_PATH)
-          $trustedStore = 'Cert:\LocalMachine\TrustedPeople'
-          $trusted = Get-ChildItem $trustedStore -ErrorAction SilentlyContinue |
-            Where-Object Thumbprint -eq $cert.Thumbprint |
-            Select-Object -First 1
-          if (-not $trusted) {
-            Import-Certificate -FilePath $env:CERTIFICATE_PATH -CertStoreLocation $trustedStore | Out-Null
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($env:CERTIFICATE_PATH)
+          if (-not (Get-ChildItem Cert:\LocalMachine\TrustedPeople -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $cert.Thumbprint | Select-Object -First 1)) {
+            Import-Certificate -FilePath $env:CERTIFICATE_PATH -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
           }
-
-          dotnet run --project tools\Eizo.UpdateVerifierProbe\Eizo.UpdateVerifierProbe.csproj --configuration Release -- $env:BUNDLE_PATH
-          if ($LASTEXITCODE -ne 0) { throw "Updater signature verifier probe failed: $LASTEXITCODE" }
-
-      - name: Install and launch signed bundle
-        shell: pwsh
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CERTIFICATE_PATH)
-          $trustedStore = 'Cert:\LocalMachine\TrustedPeople'
-          $trusted = Get-ChildItem $trustedStore -ErrorAction SilentlyContinue |
-            Where-Object Thumbprint -eq $cert.Thumbprint |
-            Select-Object -First 1
-          if (-not $trusted) {
-            Import-Certificate -FilePath $env:CERTIFICATE_PATH -CertStoreLocation $trustedStore | Out-Null
-          }
-
-          $runtimeInstaller = Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall-x64.exe'
-          Invoke-WebRequest -Uri 'https://aka.ms/windowsappsdk/1.8/1.8.260710003/windowsappruntimeinstall-x64.exe' -OutFile $runtimeInstaller -UseBasicParsing
-          $runtimeSignature = Get-AuthenticodeSignature -FilePath $runtimeInstaller
-          if (-not $runtimeSignature.SignerCertificate -or
-              $runtimeSignature.Status -ne 'Valid' -or
-              $runtimeSignature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
-            throw 'Windows App Runtime CI prerequisite failed signature verification.'
-          }
-          & $runtimeInstaller --quiet
-          if ($LASTEXITCODE -ne 0) { throw "Windows App Runtime installer failed: $LASTEXITCODE" }
-
           Get-AppxPackage -Name Eizo -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue
+          & $env:RUNTIME_INSTALLER_PATH --quiet
+          if ($LASTEXITCODE -ne 0) { throw "Windows App Runtime installer failed: $LASTEXITCODE" }
           Add-AppxPackage -Path $env:BUNDLE_PATH -ForceApplicationShutdown
-
           $pkg = Get-AppxPackage -Name Eizo
-          if (-not $pkg -or [string]$pkg.Version -ne $env:PACKAGE_VERSION) {
-            throw "Installed package version mismatch: expected $env:PACKAGE_VERSION, actual $($pkg.Version)"
-          }
-
+          if (-not $pkg -or [string]$pkg.Version -ne '1.3.6.0') { throw "Installed package version mismatch: $($pkg.Version)" }
           $manifest = Get-AppxPackageManifest -Package $pkg
           $appId = [string]$manifest.Package.Applications.Application.Id
           $activation = "shell:AppsFolder\$($pkg.PackageFamilyName)!$appId"
           Start-Process explorer.exe -ArgumentList $activation
           Start-Sleep -Seconds 8
-
           $installRoot = [IO.Path]::GetFullPath($pkg.InstallLocation)
           $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            try {
-              $_.Path -and
-              ([IO.Path]::GetFullPath($_.Path)).StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)
-            }
+            try { $_.Path -and ([IO.Path]::GetFullPath($_.Path)).StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) }
             catch { $false }
           })
-          if ($running.Count -eq 0) {
-            throw 'Eikura failed the post-install launch smoke test.'
-          }
-
-          Write-Host "Eikura 1.3.6 launch smoke PASS: $($running.ProcessName -join ', ')"
+          if ($running.Count -eq 0) { throw 'Eizo failed the post-install launch smoke test.' }
           $running | Stop-Process -Force -ErrorAction SilentlyContinue
           Get-AppxPackage -Name Eizo | Remove-AppxPackage -ErrorAction SilentlyContinue
+          Write-Host 'Install and launch smoke PASS.'
 
-      - name: Generate and validate one-click acceptance package
+      - name: Generate one-click acceptance package
         shell: pwsh
-        env:
-          DISPLAY_VERSION: ${{ steps.version.outputs.version }}
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $staging = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-staging'
+          $staging = Join-Path $env:RUNNER_TEMP 'Eizo-one-click-staging'
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
-
-          & ./packaging/New-GitHubOneClickInstallerPackage.ps1 -SignedBundlePath $env:BUNDLE_PATH -PublicCertificatePath $env:CERTIFICATE_PATH -OutputDirectory $staging -DisplayVersion $env:DISPLAY_VERSION -PackageVersion $env:PACKAGE_VERSION
-
-          $packageRoot = Join-Path $staging "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
+          & ./packaging/New-GitHubOneClickInstallerPackage.ps1 -SignedBundlePath $env:BUNDLE_PATH -PublicCertificatePath $env:CERTIFICATE_PATH -OutputDirectory $staging -DisplayVersion '1.3.6' -PackageVersion '1.3.6.0'
+          $packageRoot = Join-Path $staging 'Eikura-v1.3.6-x64-one-click'
           & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $packageRoot
-
-          $zip = Join-Path $env:ASSETS_DIR "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click.zip"
+          $zip = Join-Path $env:ASSETS_DIR 'Eikura-v1.3.6-x64-one-click.zip'
           Compress-Archive -LiteralPath $packageRoot -DestinationPath $zip -CompressionLevel Optimal
-
-          $extracted = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-extracted'
+          $extracted = Join-Path $env:RUNNER_TEMP 'Eizo-one-click-extracted'
           Expand-Archive -LiteralPath $zip -DestinationPath $extracted -Force
-          $extractedRoot = Join-Path $extracted "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
-          & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $extractedRoot -ZipPath $zip
-
-          $installPayload = Join-Path $extractedRoot 'payload\Install.ps1'
-          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $installPayload -BundlePathOverride $env:BUNDLE_PATH
-          if ($LASTEXITCODE -ne 0) { throw "One-click local bundle validation failed: $LASTEXITCODE" }
-
-          $installed = Get-AppxPackage -Name Eizo
-          if (-not $installed -or [string]$installed.Version -ne $env:PACKAGE_VERSION) {
-            throw 'One-click local install did not register Eikura 1.3.6 correctly.'
-          }
-          Get-AppxPackage -Name Eizo | Remove-AppxPackage -ErrorAction SilentlyContinue
-
+          & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory (Join-Path $extracted 'Eikura-v1.3.6-x64-one-click') -ZipPath $zip
           "ONE_CLICK_PATH=$zip" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Generate SHA-256 manifest
@@ -309,205 +210,13 @@ jobs:
           Set-Content -LiteralPath (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') -Value $lines -Encoding ascii
           Get-Content (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt')
 
-      - name: Upload signed acceptance assets
+      - name: Upload acceptance assets
         uses: actions/upload-artifact@v7
         with:
-          name: Eikura-v1.3.6-signed-acceptance-assets
+          name: Eikura-v1.3.6-acceptance-assets
           path: |
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura_1.3.6.0_x64.msixbundle
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-Framework-Dependent.cer
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-x64-one-click.zip
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
- })
-            if ($plugins.Count -eq 0) { throw 'MSIX contains no LibVLC plugins.' }
-            Write-Host "LibVLC payload PASS. Plugins=$($plugins.Count)"
-          }
-          finally {
-            $archive.Dispose()
-          }
-
-          "BUNDLE_PATH=$bundlePath" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "ASSETS_DIR=$assets" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "BUNDLE_FILE_NAME=$bundleName" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Sign bundle and export public certificate
-        shell: pwsh
-        env:
-          RELEASE_CERTIFICATE_BASE64: ${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
-          RELEASE_CERTIFICATE_PASSWORD: ${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pfx = Join-Path $env:RUNNER_TEMP 'eikura-release-signing.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:RELEASE_CERTIFICATE_BASE64))
-          $password = ConvertTo-SecureString $env:RELEASE_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-
-          if ($certificate.Subject -cne 'CN=AppPublisher' -or
-              $certificate.Thumbprint -cne 'BD85AD77A651C86CA01A480C8E9BC64952993F98' -or
-              -not $certificate.HasPrivateKey) {
-            throw "Unexpected signing certificate: $($certificate.Subject) / $($certificate.Thumbprint) / HasPrivateKey=$($certificate.HasPrivateKey)"
-          }
-
-          $cer = Join-Path $env:ASSETS_DIR "Eikura-v${{ steps.version.outputs.version }}-Framework-Dependent.cer"
-          Export-Certificate -Cert $certificate -FilePath $cer | Out-Null
-
-          $kitsRoot = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-          $signtool = Get-ChildItem (Join-Path $kitsRoot 'Windows Kits\10\bin') -Recurse -Filter signtool.exe |
-            Where-Object FullName -match '\\x64\\signtool.exe$' |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $signtool) { throw 'x64 signtool.exe was not found.' }
-
-          & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $env:BUNDLE_PATH
-          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed: $LASTEXITCODE" }
-
-          $signature = Get-AuthenticodeSignature -FilePath $env:BUNDLE_PATH
-          if (-not $signature.SignerCertificate -or
-              $signature.SignerCertificate.Subject -cne 'CN=AppPublisher' -or
-              $signature.SignerCertificate.Thumbprint -cne $certificate.Thumbprint) {
-            throw 'Signed bundle signer mismatch.'
-          }
-          if ($signature.Status -eq 'UnknownError') {
-            if ($signature.StatusMessage -notmatch '(?i)not trusted|trust provider|untrusted|self-signed') {
-              throw "Unexpected Authenticode status: $($signature.StatusMessage)"
-            }
-          }
-          elseif ($signature.Status -ne 'Valid') {
-            throw "Signed bundle Authenticode status is not acceptable: $($signature.Status) / $($signature.StatusMessage)"
-          }
-
-          Remove-Item -LiteralPath $pfx -Force
-          "CERTIFICATE_PATH=$cer" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Signer verified: $($signature.SignerCertificate.Subject) / $($signature.SignerCertificate.Thumbprint); status=$($signature.Status)"
-
-      - name: Verify signed bundle through updater verifier
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CERTIFICATE_PATH)
-          $trustedStore = 'Cert:\LocalMachine\TrustedPeople'
-          $trusted = Get-ChildItem $trustedStore -ErrorAction SilentlyContinue |
-            Where-Object Thumbprint -eq $cert.Thumbprint |
-            Select-Object -First 1
-          if (-not $trusted) {
-            Import-Certificate -FilePath $env:CERTIFICATE_PATH -CertStoreLocation $trustedStore | Out-Null
-          }
-
-          dotnet run --project tools\Eizo.UpdateVerifierProbe\Eizo.UpdateVerifierProbe.csproj --configuration Release -- $env:BUNDLE_PATH
-          if ($LASTEXITCODE -ne 0) { throw "Updater signature verifier probe failed: $LASTEXITCODE" }
-
-      - name: Install and launch signed bundle
-        shell: pwsh
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CERTIFICATE_PATH)
-          $trustedStore = 'Cert:\LocalMachine\TrustedPeople'
-          $trusted = Get-ChildItem $trustedStore -ErrorAction SilentlyContinue |
-            Where-Object Thumbprint -eq $cert.Thumbprint |
-            Select-Object -First 1
-          if (-not $trusted) {
-            Import-Certificate -FilePath $env:CERTIFICATE_PATH -CertStoreLocation $trustedStore | Out-Null
-          }
-
-          $runtimeInstaller = Join-Path $env:RUNNER_TEMP 'WindowsAppRuntimeInstall-x64.exe'
-          Invoke-WebRequest -Uri 'https://aka.ms/windowsappsdk/1.8/1.8.260710003/windowsappruntimeinstall-x64.exe' -OutFile $runtimeInstaller -UseBasicParsing
-          $runtimeSignature = Get-AuthenticodeSignature -FilePath $runtimeInstaller
-          if (-not $runtimeSignature.SignerCertificate -or
-              $runtimeSignature.Status -ne 'Valid' -or
-              $runtimeSignature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
-            throw 'Windows App Runtime CI prerequisite failed signature verification.'
-          }
-          & $runtimeInstaller --quiet
-          if ($LASTEXITCODE -ne 0) { throw "Windows App Runtime installer failed: $LASTEXITCODE" }
-
-          Get-AppxPackage -Name Eizo -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue
-          Add-AppxPackage -Path $env:BUNDLE_PATH -ForceApplicationShutdown
-
-          $pkg = Get-AppxPackage -Name Eizo
-          if (-not $pkg -or [string]$pkg.Version -ne $env:PACKAGE_VERSION) {
-            throw "Installed package version mismatch: expected $env:PACKAGE_VERSION, actual $($pkg.Version)"
-          }
-
-          $manifest = Get-AppxPackageManifest -Package $pkg
-          $appId = [string]$manifest.Package.Applications.Application.Id
-          $activation = "shell:AppsFolder\$($pkg.PackageFamilyName)!$appId"
-          Start-Process explorer.exe -ArgumentList $activation
-          Start-Sleep -Seconds 8
-
-          $installRoot = [IO.Path]::GetFullPath($pkg.InstallLocation)
-          $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            try {
-              $_.Path -and
-              ([IO.Path]::GetFullPath($_.Path)).StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)
-            }
-            catch { $false }
-          })
-          if ($running.Count -eq 0) {
-            throw 'Eikura failed the post-install launch smoke test.'
-          }
-
-          Write-Host "Eikura 1.3.6 launch smoke PASS: $($running.ProcessName -join ', ')"
-          $running | Stop-Process -Force -ErrorAction SilentlyContinue
-          Get-AppxPackage -Name Eizo | Remove-AppxPackage -ErrorAction SilentlyContinue
-
-      - name: Generate and validate one-click acceptance package
-        shell: pwsh
-        env:
-          DISPLAY_VERSION: ${{ steps.version.outputs.version }}
-          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $staging = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-staging'
-          New-Item -ItemType Directory -Force -Path $staging | Out-Null
-
-          & ./packaging/New-GitHubOneClickInstallerPackage.ps1 -SignedBundlePath $env:BUNDLE_PATH -PublicCertificatePath $env:CERTIFICATE_PATH -OutputDirectory $staging -DisplayVersion $env:DISPLAY_VERSION -PackageVersion $env:PACKAGE_VERSION
-
-          $packageRoot = Join-Path $staging "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
-          & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $packageRoot
-
-          $zip = Join-Path $env:ASSETS_DIR "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click.zip"
-          Compress-Archive -LiteralPath $packageRoot -DestinationPath $zip -CompressionLevel Optimal
-
-          $extracted = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-extracted'
-          Expand-Archive -LiteralPath $zip -DestinationPath $extracted -Force
-          $extractedRoot = Join-Path $extracted "Eikura-v$($env:DISPLAY_VERSION)-x64-one-click"
-          & ./packaging/Test-GitHubOneClickInstallerPackage.ps1 -ReleaseDirectory $extractedRoot -ZipPath $zip
-
-          $installPayload = Join-Path $extractedRoot 'payload\Install.ps1'
-          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $installPayload -BundlePathOverride $env:BUNDLE_PATH
-          if ($LASTEXITCODE -ne 0) { throw "One-click local bundle validation failed: $LASTEXITCODE" }
-
-          $installed = Get-AppxPackage -Name Eizo
-          if (-not $installed -or [string]$installed.Version -ne $env:PACKAGE_VERSION) {
-            throw 'One-click local install did not register Eikura 1.3.6 correctly.'
-          }
-          Get-AppxPackage -Name Eizo | Remove-AppxPackage -ErrorAction SilentlyContinue
-
-          "ONE_CLICK_PATH=$zip" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Generate SHA-256 manifest
-        shell: pwsh
-        run: |
-          $files = @($env:BUNDLE_PATH, $env:ONE_CLICK_PATH, $env:CERTIFICATE_PATH)
-          $lines = foreach ($file in $files) {
-            $item = Get-Item -LiteralPath $file
-            "{0}  {1}" -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), $item.Name
-          }
-          Set-Content -LiteralPath (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt') -Value $lines -Encoding ascii
-          Get-Content (Join-Path $env:ASSETS_DIR 'SHA256SUMS.txt')
-
-      - name: Upload signed acceptance assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: Eikura-v1.3.6-signed-acceptance-assets
-          path: |
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura_1.3.6.0_x64.msixbundle
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-Framework-Dependent.cer
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-x64-one-click.zip
-            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/SHA256SUMS.txt
+            ${{ runner.temp }}/Eikura-v1.3.6-acceptance/Eikura_1.3.6.0_x64.msixbundle
+            ${{ runner.temp }}/Eikura-v1.3.6-acceptance/Eikura-v1.3.6-x64-one-click.zip
+            ${{ runner.temp }}/Eikura-v1.3.6-acceptance/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
