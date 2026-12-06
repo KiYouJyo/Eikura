@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eikura-v137-playback-acceptance-\${{ github.ref }}
+  group: eikura-v137-playback-acceptance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +62,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/Restore-EizoPlayback.ps1
-          ./scripts/Restore-EizoMetadata.ps1
 
       - name: Run subtitle regression tests
         shell: pwsh
