@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using Windows.UI.Text;
@@ -18,7 +19,7 @@ internal static class SubtitleTextBlockRenderer
 
         textBlock.Inlines.Clear();
         var cues = document?.GetCues(position);
-        if (cues is null || cues.Count == 0)
+        if (document is null || cues is null || cues.Count == 0)
         {
             textBlock.TextAlignment = Microsoft.UI.Xaml.TextAlignment.Center;
             return false;
