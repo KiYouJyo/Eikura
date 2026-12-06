@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: eikura-v136-signed-acceptance-\${{ github.ref }}
+  group: eikura-v136-signed-acceptance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -65,8 +65,8 @@ jobs:
       - name: Validate signing configuration
         shell: pwsh
         env:
-          RELEASE_CERTIFICATE_BASE64: \${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
-          RELEASE_CERTIFICATE_PASSWORD: \${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
+          RELEASE_CERTIFICATE_BASE64: ${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
+          RELEASE_CERTIFICATE_PASSWORD: ${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_BASE64) -or
               [string]::IsNullOrWhiteSpace($env:RELEASE_CERTIFICATE_PASSWORD)) {
@@ -95,8 +95,8 @@ jobs:
       - name: Build unsigned x64 MSIX bundle
         shell: pwsh
         env:
-          PACKAGE_VERSION: \${{ steps.version.outputs.package_version }}
-          DISPLAY_VERSION: \${{ steps.version.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+          DISPLAY_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $output = Join-Path $env:RUNNER_TEMP 'Eikura-AppPackages'
@@ -142,8 +142,8 @@ jobs:
       - name: Sign bundle and export public certificate
         shell: pwsh
         env:
-          RELEASE_CERTIFICATE_BASE64: \${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
-          RELEASE_CERTIFICATE_PASSWORD: \${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
+          RELEASE_CERTIFICATE_BASE64: ${{ secrets.GH_RELEASE_CERTIFICATE_BASE64 }}
+          RELEASE_CERTIFICATE_PASSWORD: ${{ secrets.GH_RELEASE_CERTIFICATE_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $pfx = Join-Path $env:RUNNER_TEMP 'eikura-release-signing.pfx'
@@ -157,7 +157,7 @@ jobs:
             throw "Unexpected signing certificate: $($certificate.Subject) / $($certificate.Thumbprint) / HasPrivateKey=$($certificate.HasPrivateKey)"
           }
 
-          $cer = Join-Path $env:ASSETS_DIR "Eikura-v\${{ steps.version.outputs.version }}-Framework-Dependent.cer"
+          $cer = Join-Path $env:ASSETS_DIR "Eikura-v${{ steps.version.outputs.version }}-Framework-Dependent.cer"
           Export-Certificate -Cert $certificate -FilePath $cer | Out-Null
 
           $kitsRoot = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
@@ -208,7 +208,7 @@ jobs:
       - name: Install and launch signed bundle
         shell: pwsh
         env:
-          PACKAGE_VERSION: \${{ steps.version.outputs.package_version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:CERTIFICATE_PATH)
@@ -264,8 +264,8 @@ jobs:
       - name: Generate and validate one-click acceptance package
         shell: pwsh
         env:
-          DISPLAY_VERSION: \${{ steps.version.outputs.version }}
-          PACKAGE_VERSION: \${{ steps.version.outputs.package_version }}
+          DISPLAY_VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $staging = Join-Path $env:RUNNER_TEMP 'Eikura-one-click-staging'
@@ -312,9 +312,9 @@ jobs:
         with:
           name: Eikura-v1.3.6-signed-acceptance-assets
           path: |
-            \${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura_1.3.6.0_x64.msixbundle
-            \${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-Framework-Dependent.cer
-            \${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-x64-one-click.zip
-            \${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/SHA256SUMS.txt
+            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura_1.3.6.0_x64.msixbundle
+            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-Framework-Dependent.cer
+            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/Eikura-v1.3.6-x64-one-click.zip
+            ${{ runner.temp }}/Eikura-v1.3.6-signed-acceptance/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
