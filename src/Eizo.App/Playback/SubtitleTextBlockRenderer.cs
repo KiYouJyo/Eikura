@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using Windows.UI.Text;
@@ -139,8 +138,8 @@ internal static class SubtitleTextBlockRenderer
         if (style.Bold is bool bold)
         {
             run.FontWeight = bold
-                ? FontWeights.Bold
-                : FontWeights.Normal;
+                ? Microsoft.UI.Text.FontWeights.Bold
+                : Microsoft.UI.Text.FontWeights.Normal;
         }
 
         if (style.Italic is bool italic)
