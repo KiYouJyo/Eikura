@@ -61,7 +61,7 @@ foreach ($required in @(
 }
 
 foreach ($required in @(
-    'candidate.Extension is not (" .ass" or ".ssa")',
+    'candidate.Extension is not (".ass" or ".ssa")',
     'AddExternalSubtitleAsync',
     '_primarySubtitleRenderedNatively',
     '_primarySubtitleRenderer.Render',
