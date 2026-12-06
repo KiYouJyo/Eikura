@@ -1,0 +1,102 @@
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$version = '1.3.6'
+$packageVersion = '1.3.6.0'
+
+function Read-Text([string]$relativePath) {
+    $path = Join-Path $repoRoot $relativePath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Missing Eikura $version acceptance file: $relativePath"
+    }
+    return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+}
+
+[xml]$project = Read-Text 'src/Eizo.App/Eizo.App.csproj'
+[xml]$manifest = Read-Text 'src/Eizo.App/Package.appxmanifest'
+$release = Get-Content -LiteralPath (Join-Path $repoRoot 'release/release.json') -Raw | ConvertFrom-Json
+
+$projectVersion = @($project.Project.PropertyGroup | ForEach-Object Version | Where-Object { $_ })[0]
+$assemblyVersion = @($project.Project.PropertyGroup | ForEach-Object AssemblyVersion | Where-Object { $_ })[0]
+$fileVersion = @($project.Project.PropertyGroup | ForEach-Object FileVersion | Where-Object { $_ })[0]
+$informationalVersion = @($project.Project.PropertyGroup | ForEach-Object InformationalVersion | Where-Object { $_ })[0]
+
+if ($projectVersion -ne $version -or
+    $assemblyVersion -ne $packageVersion -or
+    $fileVersion -ne $packageVersion -or
+    $informationalVersion -ne $version -or
+    [string]$manifest.Package.Identity.Version -ne $packageVersion -or
+    [string]$release.product.version -ne $version -or
+    [string]$release.product.packageVersion -ne $packageVersion) {
+    throw "Eikura version contract mismatch. Expected $version / $packageVersion."
+}
+
+if ([string]$manifest.Package.Identity.Name -cne 'Eizo' -or
+    [string]$manifest.Package.Identity.Publisher -cne 'CN=AppPublisher') {
+    throw 'The sideload package identity must remain Eizo / CN=AppPublisher for in-place upgrade compatibility.'
+}
+
+$renderer = Read-Text 'src/Eizo.App/Playback/SubtitleTextBlockRenderer.cs'
+$player = Read-Text 'src/Eizo.App/Views/PlayerView.xaml.cs'
+$playerXaml = Read-Text 'src/Eizo.App/Views/PlayerView.xaml'
+$pictureInPicture = Read-Text 'src/Eizo.App/Views/PlayerView.PictureInPicture.cs'
+$tests = Read-Text 'tests/Eizo.Subtitle.Tests/SubtitleTextParserTests.cs'
+
+foreach ($required in @(
+    'run.FontFamily',
+    'run.FontSize',
+    'run.Foreground',
+    'run.FontWeight',
+    'run.FontStyle',
+    'run.TextDecorations')) {
+    if (-not $renderer.Contains($required)) {
+        throw "Subtitle renderer is missing style support: $required"
+    }
+}
+
+foreach ($required in @(
+    'candidate.Extension is not (".ass" or ".ssa")',
+    'AddExternalSubtitleAsync',
+    '_primarySubtitleRenderedNatively',
+    'SubtitleTextBlockRenderer.Render',
+    'ApplySubtitleHorizontalConstraints',
+    'overlay.MaxWidth = Math.Max',
+    'surfaceWidth - (horizontalMargin * 2d)',
+    '_externalSubtitleAttachGate')) {
+    if (-not $player.Contains($required)) {
+        throw "Primary subtitle rendering / adaptive layout contract is missing: $required"
+    }
+}
+
+foreach ($overlayName in @('PrimarySubtitleOverlay', 'SecondarySubtitleOverlay')) {
+    if (-not $playerXaml.Contains("x:Name=`"$overlayName`"")) {
+        throw "Missing subtitle overlay: $overlayName"
+    }
+}
+if (-not $playerXaml.Contains('HorizontalAlignment="Center"')) {
+    throw 'Subtitle overlays must be horizontally centered.'
+}
+if (-not $pictureInPicture.Contains('ApplySubtitleHorizontalConstraints')) {
+    throw 'Picture-in-picture does not use the adaptive subtitle-width constraints.'
+}
+
+foreach ($required in @(
+    'SrtPreservesInlineHtmlFormatting',
+    'AssPreservesDeclaredStyleAndInlineOverrides')) {
+    if (-not $tests.Contains($required)) {
+        throw "Subtitle formatting regression coverage is missing: $required"
+    }
+}
+
+foreach ($suffix in @('', '.ja', '.en')) {
+    $relativePath = "docs/RELEASE-NOTES-v$version$suffix.md"
+    $notes = Read-Text $relativePath
+    if ($notes -notmatch "(?m)^# Eikura v$([regex]::Escape($version))\s*$") {
+        throw "Release notes header does not match ${version}: $relativePath"
+    }
+}
+
+Write-Host "Eikura subtitle acceptance PASS: $version / $packageVersion"

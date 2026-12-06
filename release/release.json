@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "product": {
-    "version": "1.3.5",
-    "packageVersion": "1.3.5.0",
+    "version": "1.3.6",
+    "packageVersion": "1.3.6.0",
     "title": {
-      "zh-CN": "WebDAV 加密配置备份与恢复",
-      "ja-JP": "WebDAV 暗号化設定バックアップと復元",
-      "en-US": "Encrypted WebDAV configuration backup and restore"
+      "zh-CN": "字幕样式还原与自适应显示",
+      "ja-JP": "字幕スタイルの復元と表示幅の自動調整",
+      "en-US": "Subtitle style restoration and adaptive sizing"
     }
   },
   "channels": {

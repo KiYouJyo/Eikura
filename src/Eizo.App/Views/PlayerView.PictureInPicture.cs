@@ -431,6 +431,14 @@ public sealed partial class PlayerView
 
         var surfaceWidth = PlaybackSurfaceHost.ActualWidth;
         var horizontalMargin = Math.Clamp(surfaceWidth * 0.035d, 12d, 24d);
+        ApplySubtitleHorizontalConstraints(
+            PrimarySubtitleOverlay,
+            surfaceWidth,
+            horizontalMargin);
+        ApplySubtitleHorizontalConstraints(
+            SecondarySubtitleOverlay,
+            surfaceWidth,
+            horizontalMargin);
         var gap = 4d;
         var topSafe = 8d;
         var controlsVisible =
@@ -442,10 +450,10 @@ public sealed partial class PlayerView
 
         var primaryVisible =
             PrimarySubtitleOverlay.Visibility == Visibility.Visible &&
-            !string.IsNullOrWhiteSpace(PrimarySubtitleText.Text);
+            PrimarySubtitleText.Inlines.Count > 0;
         var secondaryVisible =
             SecondarySubtitleOverlay.Visibility == Visibility.Visible &&
-            !string.IsNullOrWhiteSpace(SecondarySubtitleText.Text);
+            SecondarySubtitleText.Inlines.Count > 0;
         var nativeSubtitleActive =
             _engine?.Tracks.SelectedSubtitleTrackId is not null;
 
@@ -461,11 +469,14 @@ public sealed partial class PlayerView
             // LibVLC renders embedded subtitles inside the video surface, so WinUI
             // cannot measure their actual bounds. In PiP, keep Eizo's secondary
             // external subtitle at the top instead of guessing a bottom safe area.
+            ApplySubtitleHorizontalConstraints(
+                SecondarySubtitleOverlay,
+                surfaceWidth,
+                Math.Max(horizontalMargin, 52d));
             ApplyPictureInPictureTopSubtitlePosition(
                 SecondarySubtitleOverlay,
                 secondaryHeight,
-                surfaceHeight,
-                Math.Max(horizontalMargin, 52d));
+                surfaceHeight);
 
             if (primaryVisible)
             {
@@ -474,7 +485,6 @@ public sealed partial class PlayerView
                     primaryHeight,
                     surfaceHeight,
                     preferredBottom,
-                    horizontalMargin,
                     topSafe);
             }
 
@@ -495,14 +505,14 @@ public sealed partial class PlayerView
                 maxLowerBottom);
 
             SecondarySubtitleOverlay.Margin = new Thickness(
-                horizontalMargin,
                 0d,
-                horizontalMargin,
+                0d,
+                0d,
                 lowerBottom);
             PrimarySubtitleOverlay.Margin = new Thickness(
-                horizontalMargin,
                 0d,
-                horizontalMargin,
+                0d,
+                0d,
                 lowerBottom + secondaryHeight + gap);
             return;
         }
@@ -514,7 +524,6 @@ public sealed partial class PlayerView
                 primaryHeight,
                 surfaceHeight,
                 preferredBottom,
-                horizontalMargin,
                 topSafe);
         }
 
@@ -525,7 +534,6 @@ public sealed partial class PlayerView
                 secondaryHeight,
                 surfaceHeight,
                 preferredBottom,
-                horizontalMargin,
                 topSafe);
         }
     }
@@ -533,8 +541,7 @@ public sealed partial class PlayerView
     private static void ApplyPictureInPictureTopSubtitlePosition(
         FrameworkElement overlay,
         double overlayHeight,
-        double surfaceHeight,
-        double horizontalMargin)
+        double surfaceHeight)
     {
         const double topInset = 12d;
         var bottom = Math.Max(
@@ -542,9 +549,9 @@ public sealed partial class PlayerView
             surfaceHeight - overlayHeight - topInset);
 
         overlay.Margin = new Thickness(
-            horizontalMargin,
             0d,
-            horizontalMargin,
+            0d,
+            0d,
             bottom);
     }
 
@@ -553,7 +560,6 @@ public sealed partial class PlayerView
         double overlayHeight,
         double surfaceHeight,
         double preferredBottom,
-        double horizontalMargin,
         double topSafe)
     {
         var maxBottom = Math.Max(
@@ -565,9 +571,9 @@ public sealed partial class PlayerView
             maxBottom);
 
         overlay.Margin = new Thickness(
-            horizontalMargin,
             0d,
-            horizontalMargin,
+            0d,
+            0d,
             bottom);
     }
 

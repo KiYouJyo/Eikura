@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Eizo.Playback.Core;
 using Eizo.Localization;
 using Eizo.Models;
@@ -72,6 +73,10 @@ public sealed partial class PlayerView : UserControl
     private bool _isUpdatingQueueSelection;
     private IReadOnlyList<ExternalSubtitleCandidate> _externalSubtitles =
         Array.Empty<ExternalSubtitleCandidate>();
+    private readonly ConcurrentDictionary<Uri, int> _externalSubtitleTrackIds = new();
+    private readonly SemaphoreSlim _externalSubtitleAttachGate = new(1, 1);
+    private volatile bool _primarySubtitleNativeAttachInProgress;
+    private bool _primarySubtitleRenderedNatively;
     private SubtitleDocument? _primarySubtitleDocument;
     private Uri? _primarySubtitleUri;
     private int _primarySubtitleGeneration;
@@ -645,6 +650,7 @@ public sealed partial class PlayerView : UserControl
 
         SubtitleDocument? automaticPrimaryDocument = null;
         ExternalSubtitleCandidate? automaticPrimaryCandidate = null;
+        var automaticPrimaryRenderedNatively = false;
         // Subtitle slots are preference-driven rather than source-type-driven.
         // An embedded subtitle is preferred when it satisfies the remembered/global
         // primary language; otherwise a matching external subtitle may own the
@@ -718,14 +724,25 @@ public sealed partial class PlayerView : UserControl
 
             if (automaticPrimaryCandidate is not null)
             {
-                // LibVLC can render only one native subtitle track. When an external
-                // subtitle owns the primary slot, disable the native renderer so
-                // the two primary subtitles cannot overlap.
-                if (engine.Tracks.SelectedSubtitleTrackId is not null)
+                try
                 {
-                    await engine.Tracks.SelectSubtitleTrackAsync(
-                        null,
-                        token);
+                    automaticPrimaryRenderedNatively =
+                        await TrySelectExternalSubtitleAsync(
+                            engine,
+                            automaticPrimaryCandidate,
+                            token);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    PlaybackTrace.Write(
+                        "view",
+                        "primary-subtitle",
+                        "native-load-error",
+                        exception.GetType().Name);
                 }
 
                 try
@@ -746,6 +763,17 @@ public sealed partial class PlayerView : UserControl
                         "primary-subtitle",
                         "auto-load-error",
                         exception.GetType().Name);
+                }
+
+                // If LibVLC cannot attach the file, retain the WinUI overlay
+                // fallback, but never disable a working track for an empty file.
+                if (!automaticPrimaryRenderedNatively &&
+                    automaticPrimaryDocument is { Cues.Count: > 0 } &&
+                    engine.Tracks.SelectedSubtitleTrackId is not null)
+                {
+                    await engine.Tracks.SelectSubtitleTrackAsync(
+                        null,
+                        token);
                 }
             }
         }
@@ -807,10 +835,13 @@ public sealed partial class PlayerView : UserControl
             if (selectionGeneration == _primarySubtitleGeneration &&
                 _primarySubtitleUri is null &&
                 automaticPrimaryCandidate is not null &&
-                automaticPrimaryDocument is not null)
+                (automaticPrimaryRenderedNatively ||
+                 automaticPrimaryDocument is { Cues.Count: > 0 }))
             {
                 _primarySubtitleUri = automaticPrimaryCandidate.Uri;
                 _primarySubtitleDocument = automaticPrimaryDocument;
+                _primarySubtitleRenderedNatively =
+                    automaticPrimaryRenderedNatively;
                 UpdatePrimarySubtitle(_lastKnownPosition);
             }
 
@@ -835,6 +866,84 @@ public sealed partial class PlayerView : UserControl
                 "complete",
                 candidates.Count.ToString());
         });
+    }
+
+    private async Task<bool> TrySelectExternalSubtitleAsync(
+        IPlaybackEngine engine,
+        ExternalSubtitleCandidate candidate,
+        CancellationToken token)
+    {
+        await _externalSubtitleAttachGate.WaitAsync(token);
+        try
+        {
+            // ASS/SSA carry script-level layout, fonts, colors and vector effects.
+            // Let LibVLC/libass render those formats instead of approximating them
+            // with a WinUI text overlay. SRT/VTT stay in the configurable overlay.
+            if (candidate.Extension is not (".ass" or ".ssa"))
+                return false;
+
+            if (_externalSubtitleTrackIds.TryGetValue(
+                    candidate.Uri,
+                    out var existingTrackId) &&
+                engine.Tracks.SubtitleTracks.Any(track =>
+                    track.Id == existingTrackId))
+            {
+                await engine.Tracks.SelectSubtitleTrackAsync(
+                    existingTrackId,
+                    token);
+                return true;
+            }
+
+            _externalSubtitleTrackIds.TryRemove(
+                candidate.Uri,
+                out _);
+
+            _primarySubtitleNativeAttachInProgress = true;
+            try
+            {
+                var existingTrackIds = engine.Tracks.SubtitleTracks
+                    .Select(static track => track.Id)
+                    .ToHashSet();
+
+                await engine.Tracks.AddExternalSubtitleAsync(
+                    candidate.Uri,
+                    select: true,
+                    cancellationToken: token);
+                await engine.Tracks.RefreshAsync(token);
+                token.ThrowIfCancellationRequested();
+
+                var availableTracks = engine.Tracks.SubtitleTracks;
+                var selectedId = engine.Tracks.SelectedSubtitleTrackId;
+                var addedTrack = selectedId is int selectedTrackId &&
+                                 !existingTrackIds.Contains(selectedTrackId)
+                    ? availableTracks.FirstOrDefault(track =>
+                        track.Id == selectedTrackId)
+                    : availableTracks.LastOrDefault(track =>
+                        !existingTrackIds.Contains(track.Id));
+
+                if (addedTrack is null)
+                    return false;
+
+                _externalSubtitleTrackIds[candidate.Uri] = addedTrack.Id;
+
+                if (engine.Tracks.SelectedSubtitleTrackId != addedTrack.Id)
+                {
+                    await engine.Tracks.SelectSubtitleTrackAsync(
+                        addedTrack.Id,
+                        token);
+                }
+
+                return true;
+            }
+            finally
+            {
+                _primarySubtitleNativeAttachInProgress = false;
+            }
+        }
+        finally
+        {
+            _externalSubtitleAttachGate.Release();
+        }
     }
 
     private static async Task TryRestorePositionAsync(IPlaybackEngine engine, TimeSpan position, CancellationToken token)
@@ -1291,6 +1400,11 @@ public sealed partial class PlayerView : UserControl
         {
             _primarySubtitleUri = candidate.Uri;
             _primarySubtitleDocument = null;
+            _primarySubtitleRenderedNatively = false;
+            UpdatePrimarySubtitle(_lastKnownPosition);
+            RememberPrimarySubtitlePreference(
+                candidate,
+                CurrentQueueItem?.CatalogItem);
 
             if (_secondarySubtitleUri == candidate.Uri)
             {
@@ -1304,13 +1418,26 @@ public sealed partial class PlayerView : UserControl
 
             try
             {
+                var selectedNatively = false;
                 await RunOperationAsync(
                     engine,
                     "subtitle",
                     async token =>
-                        await engine.Tracks.SelectSubtitleTrackAsync(
-                            null,
-                            token),
+                    {
+                        selectedNatively =
+                            await TrySelectExternalSubtitleAsync(
+                                engine,
+                                candidate,
+                                token);
+
+                        if (!selectedNatively &&
+                            engine.Tracks.SelectedSubtitleTrackId is not null)
+                        {
+                            await engine.Tracks.SelectSubtitleTrackAsync(
+                                null,
+                                token);
+                        }
+                    },
                     latest: true);
 
                 var session = _session;
@@ -1327,10 +1454,12 @@ public sealed partial class PlayerView : UserControl
                 }
 
                 _primarySubtitleDocument = document;
+                _primarySubtitleRenderedNatively = selectedNatively;
                 RememberPrimarySubtitlePreference(
                     candidate,
                     CurrentQueueItem?.CatalogItem);
                 UpdatePrimarySubtitle(_lastKnownPosition);
+                _subtitleTrackListKey = string.Empty;
                 QueueTrackUiUpdate();
                 UpdateControlAvailability();
             }
@@ -1351,6 +1480,7 @@ public sealed partial class PlayerView : UserControl
 
         _primarySubtitleUri = null;
         _primarySubtitleDocument = null;
+        _primarySubtitleRenderedNatively = false;
         UpdatePrimarySubtitle(_lastKnownPosition);
         RebuildSecondarySubtitleCombo();
 
@@ -1564,6 +1694,7 @@ public sealed partial class PlayerView : UserControl
         var rememberedInternal =
             remembered is { Kind: "internal" }
                 ? tracks.SubtitleTracks.FirstOrDefault(track =>
+                    !_externalSubtitleTrackIds.Values.Contains(track.Id) &&
                     SubtitleTrackMatchesPreference(
                         track.Language,
                         track.Name,
@@ -1597,6 +1728,7 @@ public sealed partial class PlayerView : UserControl
         {
             desiredInternal =
                 tracks.SubtitleTracks.FirstOrDefault(track =>
+                    !_externalSubtitleTrackIds.Values.Contains(track.Id) &&
                     TrackMatchesLanguage(
                         track.Language,
                         track.Name,
@@ -1622,7 +1754,8 @@ public sealed partial class PlayerView : UserControl
         else
         {
             desiredInternal =
-                tracks.SelectedSubtitleTrackId is int selectedId
+                tracks.SelectedSubtitleTrackId is int selectedId &&
+                !_externalSubtitleTrackIds.Values.Contains(selectedId)
                     ? tracks.SubtitleTracks.FirstOrDefault(
                         track => track.Id == selectedId)
                     : null;
@@ -1632,14 +1765,32 @@ public sealed partial class PlayerView : UserControl
 
         if (keepExternalPrimary)
         {
-            if (tracks.SelectedSubtitleTrackId is not null &&
-                _engine is { } engine)
+            if (_externalSubtitleTrackIds.TryGetValue(
+                    primaryCandidate.Uri,
+                    out var externalTrackId))
+            {
+                if (tracks.SelectedSubtitleTrackId != externalTrackId &&
+                    _engine is { } engine)
+                {
+                    _ = RunOperationAsync(
+                        engine,
+                        "subtitle-preference-reconcile",
+                        async token =>
+                            await engine.Tracks.SelectSubtitleTrackAsync(
+                                externalTrackId,
+                                token),
+                        latest: true);
+                }
+            }
+            else if (!_primarySubtitleNativeAttachInProgress &&
+                     tracks.SelectedSubtitleTrackId is not null &&
+                     _engine is { } fallbackEngine)
             {
                 _ = RunOperationAsync(
-                    engine,
+                    fallbackEngine,
                     "subtitle-preference-reconcile",
                     async token =>
-                        await engine.Tracks.SelectSubtitleTrackAsync(
+                        await fallbackEngine.Tracks.SelectSubtitleTrackAsync(
                             null,
                             token),
                     latest: true);
@@ -1664,6 +1815,7 @@ public sealed partial class PlayerView : UserControl
         _primarySubtitleGeneration++;
         _primarySubtitleUri = null;
         _primarySubtitleDocument = null;
+        _primarySubtitleRenderedNatively = false;
         UpdatePrimarySubtitle(_lastKnownPosition);
 
         if (moveExternalToSecondary)
@@ -1682,9 +1834,14 @@ public sealed partial class PlayerView : UserControl
                 rememberedOff
                     ? (int?)null
                     : desiredInternal?.Id;
+            var selectedTrackIsExternal =
+                tracks.SelectedSubtitleTrackId is int selectedTrackId &&
+                _externalSubtitleTrackIds.Values.Contains(selectedTrackId);
 
             if (tracks.SelectedSubtitleTrackId != desiredTrackId &&
-                (rememberedOff || desiredTrackId is not null))
+                (rememberedOff ||
+                 desiredTrackId is not null ||
+                 selectedTrackIsExternal))
             {
                 _ = RunOperationAsync(
                     currentEngine,
@@ -1724,7 +1881,9 @@ public sealed partial class PlayerView : UserControl
 
         ComboBoxItem? selected = _subtitleOffItem;
 
-        foreach (var track in tracks.SubtitleTracks)
+        var externalTrackIds = _externalSubtitleTrackIds.Values.ToHashSet();
+        foreach (var track in tracks.SubtitleTracks.Where(track =>
+                     !externalTrackIds.Contains(track.Id)))
         {
             var item = new ComboBoxItem
             {
@@ -1814,36 +1973,34 @@ public sealed partial class PlayerView : UserControl
 
     private void UpdatePrimarySubtitle(TimeSpan position)
     {
-        var text = _primarySubtitleDocument?.GetText(position);
-
-        if (string.IsNullOrWhiteSpace(text))
+        if (_primarySubtitleRenderedNatively)
         {
-            PrimarySubtitleText.Text = string.Empty;
+            PrimarySubtitleText.Inlines.Clear();
             PrimarySubtitleOverlay.Visibility =
                 Visibility.Collapsed;
             return;
         }
 
-        PrimarySubtitleText.Text = text;
-        PrimarySubtitleOverlay.Visibility =
-            Visibility.Visible;
+        var hasSubtitle = SubtitleTextBlockRenderer.Render(
+            PrimarySubtitleText,
+            _primarySubtitleDocument,
+            position,
+            PlaybackSurfaceHost.ActualHeight);
+        PrimarySubtitleOverlay.Visibility = hasSubtitle
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void UpdateSecondarySubtitle(TimeSpan position)
     {
-        var text = _secondarySubtitleDocument?.GetText(position);
-
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            SecondarySubtitleText.Text = string.Empty;
-            SecondarySubtitleOverlay.Visibility =
-                Visibility.Collapsed;
-            return;
-        }
-
-        SecondarySubtitleText.Text = text;
-        SecondarySubtitleOverlay.Visibility =
-            Visibility.Visible;
+        var hasSubtitle = SubtitleTextBlockRenderer.Render(
+            SecondarySubtitleText,
+            _secondarySubtitleDocument,
+            position,
+            PlaybackSurfaceHost.ActualHeight);
+        SecondarySubtitleOverlay.Visibility = hasSubtitle
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void ResetSecondarySubtitleState()
@@ -1851,6 +2008,8 @@ public sealed partial class PlayerView : UserControl
         _primarySubtitleGeneration++;
         _primarySubtitleDocument = null;
         _primarySubtitleUri = null;
+        _primarySubtitleRenderedNatively = false;
+        _externalSubtitleTrackIds.Clear();
         _secondarySubtitleGeneration++;
         _secondarySubtitleDocument = null;
         _secondarySubtitleUri = null;
@@ -1858,14 +2017,14 @@ public sealed partial class PlayerView : UserControl
             Array.Empty<ExternalSubtitleCandidate>();
 
         if (PrimarySubtitleText is not null)
-            PrimarySubtitleText.Text = string.Empty;
+            PrimarySubtitleText.Inlines.Clear();
 
         if (PrimarySubtitleOverlay is not null)
             PrimarySubtitleOverlay.Visibility =
                 Visibility.Collapsed;
 
         if (SecondarySubtitleText is not null)
-            SecondarySubtitleText.Text = string.Empty;
+            SecondarySubtitleText.Inlines.Clear();
 
         if (SecondarySubtitleOverlay is not null)
             SecondarySubtitleOverlay.Visibility =
@@ -2604,23 +2763,31 @@ public sealed partial class PlayerView : UserControl
             return;
         }
 
+        var width = PlaybackSurfaceHost.ActualWidth;
         ApplySubtitlePosition(
             PrimarySubtitleOverlay,
             _primarySubtitleVerticalPosition,
-            height);
+            height,
+            width);
 
         ApplySubtitlePosition(
             SecondarySubtitleOverlay,
             _secondarySubtitleVerticalPosition,
-            height);
+            height,
+            width);
     }
 
     private static void ApplySubtitlePosition(
         FrameworkElement overlay,
         double percentage,
-        double surfaceHeight)
+        double surfaceHeight,
+        double surfaceWidth)
     {
-        var horizontalMargin = 36d;
+        const double horizontalMargin = 36d;
+        ApplySubtitleHorizontalConstraints(
+            overlay,
+            surfaceWidth,
+            horizontalMargin);
         var safeBottom = 12d;
         var desiredBottom =
             surfaceHeight *
@@ -2640,10 +2807,21 @@ public sealed partial class PlayerView : UserControl
 
         overlay.Margin =
             new Thickness(
-                horizontalMargin,
                 0d,
-                horizontalMargin,
+                0d,
+                0d,
                 bottom);
+    }
+
+    private static void ApplySubtitleHorizontalConstraints(
+        FrameworkElement overlay,
+        double surfaceWidth,
+        double horizontalMargin)
+    {
+        overlay.MaxWidth = Math.Max(
+            0d,
+            surfaceWidth - (horizontalMargin * 2d));
+        overlay.HorizontalAlignment = HorizontalAlignment.Center;
     }
 
     private void PlayerRoot_PointerWheelChanged(
