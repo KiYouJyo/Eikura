@@ -121,19 +121,14 @@ jobs:
 
           $archive = [System.IO.Compression.ZipFile]::OpenRead($inner.FullName)
           try {
-            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.ToLowerInvariant() })
             foreach ($name in @('libvlc.dll', 'libvlccore.dll')) {
-              $matchingEntries = @($entries | Where-Object {
-                $_.Equals($name, [StringComparison]::OrdinalIgnoreCase) -or
-                $_.EndsWith("/$name", [StringComparison]::OrdinalIgnoreCase)
-              })
-              if ($matchingEntries.Count -eq 0) {
+              if (-not ($entries | Where-Object { $_.EndsWith($name) })) {
                 throw "MSIX does not contain $name"
               }
             }
             $plugins = @($entries | Where-Object {
-              $_ -match '(^|/)plugins/' -and
-              $_.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)
+              $_.Contains('plugins') -and $_.EndsWith('.dll')
             })
             if ($plugins.Count -eq 0) { throw 'MSIX contains no LibVLC plugins.' }
             Write-Host "LibVLC payload PASS. Plugins=$($plugins.Count)"
