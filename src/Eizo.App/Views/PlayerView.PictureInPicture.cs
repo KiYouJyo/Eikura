@@ -417,8 +417,8 @@ public sealed partial class PlayerView
 
         // Scale against the compact surface, with conservative caps so two-language
         // subtitles remain readable without dominating a small always-on-top window.
-        PrimarySubtitleText.FontSize = Math.Clamp(surfaceHeight * 0.026d, 11d, 14d);
-        SecondarySubtitleText.FontSize = Math.Clamp(surfaceHeight * 0.022d, 10d, 12d);
+        PrimarySubtitleText.FontSize = Math.Clamp(surfaceHeight * 0.04d, 12d, 18d);
+        SecondarySubtitleText.FontSize = Math.Clamp(surfaceHeight * 0.035d, 11d, 16d);
         PrimarySubtitleOverlay.Padding = new Thickness(8, 3, 8, 3);
         SecondarySubtitleOverlay.Padding = new Thickness(8, 3, 8, 3);
         PrimarySubtitleOverlay.CornerRadius = new CornerRadius(4d);
