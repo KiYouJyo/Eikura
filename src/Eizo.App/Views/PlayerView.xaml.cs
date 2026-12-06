@@ -74,6 +74,7 @@ public sealed partial class PlayerView : UserControl
     private IReadOnlyList<ExternalSubtitleCandidate> _externalSubtitles =
         Array.Empty<ExternalSubtitleCandidate>();
     private readonly ConcurrentDictionary<Uri, int> _externalSubtitleTrackIds = new();
+    private volatile bool _primarySubtitleNativeAttachInProgress;
     private bool _primarySubtitleRenderedNatively;
     private SubtitleDocument? _primarySubtitleDocument;
     private Uri? _primarySubtitleUri;
@@ -891,38 +892,46 @@ public sealed partial class PlayerView : UserControl
             candidate.Uri,
             out _);
 
-        var existingTrackIds = engine.Tracks.SubtitleTracks
-            .Select(static track => track.Id)
-            .ToHashSet();
-
-        await engine.Tracks.AddExternalSubtitleAsync(
-            candidate.Uri,
-            select: true,
-            cancellationToken: token);
-        await engine.Tracks.RefreshAsync(token);
-
-        var availableTracks = engine.Tracks.SubtitleTracks;
-        var selectedId = engine.Tracks.SelectedSubtitleTrackId;
-        var addedTrack = selectedId is int selectedTrackId &&
-                         !existingTrackIds.Contains(selectedTrackId)
-            ? availableTracks.FirstOrDefault(track =>
-                track.Id == selectedTrackId)
-            : availableTracks.LastOrDefault(track =>
-                !existingTrackIds.Contains(track.Id));
-
-        if (addedTrack is null)
-            return false;
-
-        _externalSubtitleTrackIds[candidate.Uri] = addedTrack.Id;
-
-        if (engine.Tracks.SelectedSubtitleTrackId != addedTrack.Id)
+        _primarySubtitleNativeAttachInProgress = true;
+        try
         {
-            await engine.Tracks.SelectSubtitleTrackAsync(
-                addedTrack.Id,
-                token);
-        }
+            var existingTrackIds = engine.Tracks.SubtitleTracks
+                .Select(static track => track.Id)
+                .ToHashSet();
 
-        return true;
+            await engine.Tracks.AddExternalSubtitleAsync(
+                candidate.Uri,
+                select: true,
+                cancellationToken: token);
+            await engine.Tracks.RefreshAsync(token);
+
+            var availableTracks = engine.Tracks.SubtitleTracks;
+            var selectedId = engine.Tracks.SelectedSubtitleTrackId;
+            var addedTrack = selectedId is int selectedTrackId &&
+                             !existingTrackIds.Contains(selectedTrackId)
+                ? availableTracks.FirstOrDefault(track =>
+                    track.Id == selectedTrackId)
+                : availableTracks.LastOrDefault(track =>
+                    !existingTrackIds.Contains(track.Id));
+
+            if (addedTrack is null)
+                return false;
+
+            _externalSubtitleTrackIds[candidate.Uri] = addedTrack.Id;
+
+            if (engine.Tracks.SelectedSubtitleTrackId != addedTrack.Id)
+            {
+                await engine.Tracks.SelectSubtitleTrackAsync(
+                    addedTrack.Id,
+                    token);
+            }
+
+            return true;
+        }
+        finally
+        {
+            _primarySubtitleNativeAttachInProgress = false;
+        }
     }
 
     private static async Task TryRestorePositionAsync(IPlaybackEngine engine, TimeSpan position, CancellationToken token)
@@ -1438,6 +1447,7 @@ public sealed partial class PlayerView : UserControl
                     candidate,
                     CurrentQueueItem?.CatalogItem);
                 UpdatePrimarySubtitle(_lastKnownPosition);
+                _subtitleTrackListKey = string.Empty;
                 QueueTrackUiUpdate();
                 UpdateControlAvailability();
             }
@@ -1760,7 +1770,8 @@ public sealed partial class PlayerView : UserControl
                         latest: true);
                 }
             }
-            else if (tracks.SelectedSubtitleTrackId is not null &&
+            else if (!_primarySubtitleNativeAttachInProgress &&
+                     tracks.SelectedSubtitleTrackId is not null &&
                      _engine is { } fallbackEngine)
             {
                 _ = RunOperationAsync(
