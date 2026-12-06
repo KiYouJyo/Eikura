@@ -6,9 +6,24 @@ using Windows.UI.Text;
 
 namespace Eizo.PlaybackSupport;
 
-internal static class SubtitleTextBlockRenderer
+internal sealed class SubtitleTextBlockRenderer
 {
-    internal static bool Render(
+    private SubtitleDocument? _lastDocument;
+    private IReadOnlyList<SubtitleCue>? _lastCues;
+    private double _lastSurfaceHeight = double.NaN;
+    private double _lastBaseFontSize = double.NaN;
+    private bool _lastHasSubtitle;
+
+    internal void Invalidate()
+    {
+        _lastDocument = null;
+        _lastCues = null;
+        _lastSurfaceHeight = double.NaN;
+        _lastBaseFontSize = double.NaN;
+        _lastHasSubtitle = false;
+    }
+
+    internal bool Render(
         TextBlock textBlock,
         SubtitleDocument? document,
         TimeSpan position,
@@ -16,11 +31,20 @@ internal static class SubtitleTextBlockRenderer
     {
         ArgumentNullException.ThrowIfNull(textBlock);
 
+        var cues = document?.GetCues(position) ?? Array.Empty<SubtitleCue>();
+        if (IsSameCueSet(document, cues, surfaceHeight, textBlock.FontSize))
+            return _lastHasSubtitle;
+
+        _lastDocument = document;
+        _lastCues = cues;
+        _lastSurfaceHeight = surfaceHeight;
+        _lastBaseFontSize = textBlock.FontSize;
+
         textBlock.Inlines.Clear();
-        var cues = document?.GetCues(position);
-        if (document is null || cues is null || cues.Count == 0)
+        if (cues.Count == 0)
         {
             textBlock.TextAlignment = Microsoft.UI.Xaml.TextAlignment.Center;
+            _lastHasSubtitle = false;
             return false;
         }
 
@@ -46,7 +70,32 @@ internal static class SubtitleTextBlockRenderer
             }
         }
 
-        return textBlock.Inlines.Count > 0;
+        _lastHasSubtitle = textBlock.Inlines.Count > 0;
+        return _lastHasSubtitle;
+    }
+
+    private bool IsSameCueSet(
+        SubtitleDocument? document,
+        IReadOnlyList<SubtitleCue> cues,
+        double surfaceHeight,
+        double baseFontSize)
+    {
+        if (!ReferenceEquals(_lastDocument, document) ||
+            !_lastSurfaceHeight.Equals(surfaceHeight) ||
+            !_lastBaseFontSize.Equals(baseFontSize) ||
+            _lastCues is null ||
+            _lastCues.Count != cues.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < cues.Count; index++)
+        {
+            if (!ReferenceEquals(_lastCues[index], cues[index]))
+                return false;
+        }
+
+        return true;
     }
 
     private static void AppendRun(
